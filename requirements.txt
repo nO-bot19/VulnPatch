@@ -13,3 +13,5 @@ referencing>=0.30
 # 多语言代码解析
 tree-sitter>=0.22.0
 tree-sitter-languages>=1.8.0
+# Docker 沙箱支持
+docker>=7.0.0

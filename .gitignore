@@ -36,3 +36,9 @@ env/
 # OS
 .DS_Store
 Thumbs.db
+
+# Archive (temporary files)
+archive/
+
+# Test results
+test_results/

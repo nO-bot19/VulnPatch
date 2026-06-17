@@ -25,6 +25,20 @@ app = FastAPI(title="VulnPatch - Security Audit Platform")
 ROOT = Path(__file__).resolve().parents[1]
 
 # ---------------------------------------------------------------------------
+# Root-level routes (minimal) - must come before static file mounting
+# ---------------------------------------------------------------------------
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(str(ROOT / "ui" / "index.html"))
+
+
+@app.get("/ui/")
+def ui_index() -> FileResponse:
+    return FileResponse(str(ROOT / "ui" / "index.html"))
+
+
+# ---------------------------------------------------------------------------
 # Static files
 # ---------------------------------------------------------------------------
 app.mount("/ui", StaticFiles(directory=str(ROOT / "ui")), name="ui")
@@ -43,13 +57,8 @@ app.include_router(stats.router)      # GET  /stats
 app.include_router(findings_filter.router)  # GET  /findings/filter
 
 # ---------------------------------------------------------------------------
-# Root-level routes (minimal)
+# Additional root-level routes
 # ---------------------------------------------------------------------------
-
-
-@app.get("/")
-def index() -> FileResponse:
-    return FileResponse(str(ROOT / "ui" / "index.html"))
 
 
 @app.get("/health")

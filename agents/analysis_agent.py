@@ -64,6 +64,24 @@ class AnalysisAgent(AnalysisAgentBase):
         """
         self._llm_client = llm_client
 
+    def set_llm_client(self, llm_client: Any) -> None:
+        """
+        Set the LLM client for the analysis agent.
+        
+        Args:
+            llm_client: LLM client to use for analysis
+        """
+        self._llm_client = llm_client
+
+    def get_llm_client(self) -> Any | None:
+        """
+        Get the current LLM client.
+        
+        Returns:
+            The current LLM client, or None if not set
+        """
+        return self._llm_client
+
     def run(
         self,
         finding: RawFinding,
@@ -94,7 +112,7 @@ class AnalysisAgent(AnalysisAgentBase):
         code_unit: CodeUnit | None = None,
     ) -> tuple[AgentHypothesis, AgentLog]:
         """
-        Analyze using LLM (placeholder for actual LLM integration).
+        Analyze using LLM for deep vulnerability analysis.
 
         Args:
             finding: The RawFinding to analyze
@@ -103,9 +121,115 @@ class AnalysisAgent(AnalysisAgentBase):
         Returns:
             Tuple of (AgentHypothesis, AgentLog)
         """
-        # Placeholder: In Stage 2, this would call actual LLM
-        # For now, delegate to fallback
-        return self._analyze_with_fallback(finding, code_unit)
+        # If no LLM client, use fallback
+        if self._llm_client is None:
+            return self._analyze_with_fallback(finding, code_unit)
+
+        # Build analysis prompt
+        prompt = self._build_analysis_prompt(finding, code_unit)
+
+        try:
+            # Call LLM API
+            response = self._llm_client.generate(
+                prompt=prompt,
+                system_prompt="You are a security expert analyzing vulnerability findings. Provide concise, actionable analysis."
+            )
+
+            if not response.success:
+                # Fall back if LLM call fails
+                return self._analyze_with_fallback(finding, code_unit)
+
+            # Parse LLM response
+            analysis_text = response.content
+            vuln_type, reasoning = self._parse_llm_response(analysis_text, finding)
+
+            # Map severity to confidence
+            confidence = self.SEVERITY_CONFIDENCE.get(finding.severity, "low")
+
+            # Create hypothesis
+            hypothesis = AgentHypothesis(
+                agent_name=self.name,
+                finding_id=finding.id,
+                hypothesis=vuln_type,
+                vulnerability_type=vuln_type,
+                reasoning_summary=reasoning,
+                confidence=confidence,
+                supporting_evidence_ids=[finding.id],
+                metadata={
+                    "finding_type": finding.type,
+                    "finding_severity": finding.severity,
+                    "engine": finding.engine,
+                    "file_path": finding.file_path,
+                    "line_number": finding.start_line,
+                    "has_code_context": code_unit is not None,
+                    "analysis_method": "llm",
+                    "llm_model": getattr(response, 'model', 'unknown'),
+                    "llm_tokens": getattr(response, 'tokens_used', 0),
+                    "cwe": finding.cwe,
+                }
+            )
+
+            # Create log
+            log = AgentLog(
+                agent_name=self.name,
+                stage="analysis",
+                message=f"LLM analyzed {finding.type} finding in {finding.file_path}:{finding.start_line}",
+                input_refs=[finding.id],
+                output_refs=[hypothesis.id],
+                metadata={
+                    "analysis_method": "llm",
+                    "vulnerability_type": vuln_type,
+                    "confidence": confidence,
+                    "llm_latency_ms": getattr(response, 'latency_ms', 0),
+                    "llm_provider": getattr(self._llm_client, 'provider_name', 'unknown'),
+                }
+            )
+
+            return hypothesis, log
+
+        except Exception:
+            # Fall back on any error
+            return self._analyze_with_fallback(finding, code_unit)
+
+    def _build_analysis_prompt(self, finding: RawFinding, code_unit: CodeUnit | None) -> str:
+        """Build analysis prompt for LLM."""
+        prompt = f"""Analyze the following security finding:
+
+Finding Type: {finding.type}
+Severity: {finding.severity}
+Confidence: {finding.confidence}
+File: {finding.file_path}
+Line: {finding.start_line}
+Message: {finding.message}
+Rule ID: {finding.rule_id}
+Engine: {finding.engine}
+"""
+
+        if code_unit and code_unit.content:
+            prompt += f"\nCode Context:\n```{code_unit.content[:500]}```\n"
+
+        if finding.evidence:
+            prompt += f"\nEvidence: {finding.evidence}\n"
+
+        prompt += "\nPlease provide:\n1. Vulnerability type classification\n2. Brief explanation of the risk\n3. Recommended remediation"
+
+        return prompt
+
+    def _parse_llm_response(self, response_text: str, finding: RawFinding) -> tuple[str, str]:
+        """Parse LLM response to extract vulnerability type and reasoning."""
+        lines = response_text.strip().split('\n')
+
+        vuln_type = self.TYPE_VULN_MAP.get(finding.type, f"Potential {finding.type.replace('_', ' ').title()}")
+
+        # Try to extract vulnerability type from response
+        for line in lines[:3]:
+            if 'vulnerability' in line.lower() or 'injection' in line.lower() or 'xss' in line.lower():
+                vuln_type = line.strip().strip('1234567890.、- ').strip()
+                break
+
+        reasoning = response_text[:300] if len(response_text) > 300 else response_text
+
+        return vuln_type, reasoning
 
     def _analyze_with_fallback(
         self,
@@ -137,6 +261,7 @@ class AnalysisAgent(AnalysisAgentBase):
         # Create hypothesis
         hypothesis = AgentHypothesis(
             agent_name=self.name,
+            finding_id=finding.id,
             hypothesis=f"{vuln_type} vulnerability detected",
             vulnerability_type=vuln_type,
             reasoning_summary=reasoning,

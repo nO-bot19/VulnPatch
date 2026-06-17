@@ -29,6 +29,29 @@ from audit_core.pipeline import Pipeline
 from ingest.repo_loader import RepoLoader
 from agents.registry import AgentRegistry, build_default_agent_registry
 
+# AI Scanner imports
+try:
+    from llm.ai_scanner import AIScanner
+    AI_SCANNER_AVAILABLE = True
+except ImportError:
+    AI_SCANNER_AVAILABLE = False
+
+# Dynamic Validator imports
+try:
+    from llm.dynamic_validator import get_validator
+    DYNAMIC_VALIDATOR_AVAILABLE = True
+except ImportError:
+    DYNAMIC_VALIDATOR_AVAILABLE = False
+
+# AI Validation imports
+try:
+    from llm.ai_validation_decider import get_decider
+    from llm.ai_test_generator import get_generator
+    from llm.ai_result_analyzer import get_analyzer
+    AI_VALIDATION_AVAILABLE = True
+except ImportError:
+    AI_VALIDATION_AVAILABLE = False
+
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +126,13 @@ class AuditOrchestrator:
         # Pipeline mode (optional)
         self._use_pipeline = use_pipeline or (pipeline is not None)
         self._pipeline = pipeline
+        
+        # AI validation components
+        self._decider = None
+        self._generator = None
+        self._analyzer = None
+        if AI_VALIDATION_AVAILABLE:
+            self._init_ai_validation(llm_client)
 
     @staticmethod
     def _resolve_llm_client(
@@ -166,20 +196,335 @@ class AuditOrchestrator:
             Current LLMClientBase instance or None
         """
         return self._llm_client
-
-    def scan_code(self, code: str, language: str | None = None) -> AuditResult:
+    
+    def _init_ai_validation(self, llm_client):
         """
-        Scan a code snippet.
+        Initialize AI validation components.
+        
+        Args:
+            llm_client: LLM client for AI-based validation
+        """
+        try:
+            self._decider = get_decider(llm_client)
+            self._generator = get_generator(llm_client)
+            self._analyzer = get_analyzer(llm_client)
+            logger.info("AI validation components initialized successfully")
+        except Exception as e:
+            logger.error(f"Failed to initialize AI validation components: {e}")
+            self._decider = None
+            self._generator = None
+            self._analyzer = None
 
+    def scan_code_with_dynamic_verification(
+        self,
+        code: str,
+        language: str | None = None,
+        dynamic_verification: str = "never"
+    ) -> AuditResult:
+        """
+        Scan a code snippet with optional dynamic verification.
+        
         Args:
             code: The code snippet to scan
             language: Optional language hint
-
+            dynamic_verification: Verification mode: "never", "always", or "intelligent"
+        
+        Returns:
+            AuditResult with findings and evidence (with optional validation info)
+        """
+        code_units = self.repo_loader.load_code_snippet(code, language)
+        return self._run_audit_with_dynamic_verification(code_units, dynamic_verification)
+    
+    def scan_path_with_dynamic_verification(
+        self,
+        repo_path: str,
+        dynamic_verification: str = "never"
+    ) -> AuditResult:
+        """
+        Scan a local repository path with optional dynamic verification.
+        
+        Args:
+            repo_path: Path to the repository
+            dynamic_verification: Verification mode: "never", "always", or "intelligent"
+        
+        Returns:
+            AuditResult with findings and evidence (with optional validation info)
+        """
+        code_units = self.repo_loader.load_local_repo(repo_path)
+        return self._run_audit_with_dynamic_verification(code_units, dynamic_verification)
+    
+    def scan_with_dynamic_verification(
+        self,
+        *,
+        input_type: str,
+        code: str | None = None,
+        repo_path: str | None = None,
+        repo_url: str | None = None,
+        language: str | None = None,
+        dynamic_verification: str = "never"
+    ) -> AuditResult:
+        """
+        Main scan entry point with dynamic verification support.
+        
+        Args:
+            input_type: Type of input ('code', 'path', 'github')
+            code: Code snippet (for input_type='code')
+            repo_path: Local repo path (for input_type='path')
+            repo_url: GitHub repo URL (for input_type='github')
+            language: Optional language hint
+            dynamic_verification: Verification mode: 
+                - "never": No dynamic verification
+                - "always": Verify all findings
+                - "intelligent": AI decides which findings to verify
+        
         Returns:
             AuditResult with findings and evidence
         """
-        code_units = self.repo_loader.load_code_snippet(code, language)
-        return self._run_audit(code_units)
+        if input_type == "code":
+            if code is None:
+                raise ValueError("code is required for input_type='code'")
+            return self.scan_code_with_dynamic_verification(code, language, dynamic_verification)
+        
+        elif input_type == "path":
+            if repo_path is None:
+                raise ValueError("repo_path is required for input_type='path'")
+            return self.scan_path_with_dynamic_verification(repo_path, dynamic_verification)
+        
+        elif input_type == "github":
+            if repo_url is None:
+                raise ValueError("repo_url is required for input_type='github'")
+            code_units = self.repo_loader.load_github_repo(repo_url)
+            return self._run_audit_with_dynamic_verification(code_units, dynamic_verification)
+        
+        else:
+            raise ValueError(f"Unknown input_type: {input_type}")
+    
+    def _run_audit_with_dynamic_verification(
+        self,
+        code_units: list[CodeUnit],
+        dynamic_verification: str = "never",
+        existing_result: AuditResult = None
+    ) -> AuditResult:
+        """
+        Run audit with optional dynamic verification.
+        
+        Args:
+            code_units: List of code units to analyze
+            dynamic_verification: Verification mode: "never", "always", or "intelligent"
+            existing_result: Optional existing AuditResult to verify instead of running new scan
+        
+        Returns:
+            AuditResult with findings and evidence
+        """
+        # Use existing result if provided, otherwise run regular audit
+        if existing_result:
+            result = existing_result
+            logger.info(f"Using existing result with {len(result.findings)} findings for verification")
+        else:
+            # First run regular audit
+            result = self._run_audit(code_units)
+        
+        # Check if verification is requested
+        if dynamic_verification == "never":
+            return result
+        
+        logger.info(f"Running dynamic verification in '{dynamic_verification}' mode...")
+        
+        try:
+            # Check if AI validation is available for intelligent mode
+            if dynamic_verification == "intelligent":
+                if not AI_VALIDATION_AVAILABLE or not self._decider:
+                    logger.warning("AI validation not available, falling back to 'always' mode")
+                    dynamic_verification = "always"
+                else:
+                    return self._run_intelligent_verification(result, code_units)
+            
+            # "always" mode - use traditional dynamic validator
+            if DYNAMIC_VALIDATOR_AVAILABLE:
+                validator = get_validator()
+                
+                if validator.is_available():
+                    # Validate findings
+                    validation_results = validator.validate_findings(result.findings, code_units)
+                    
+                    # Update findings with validation results
+                    updated_findings = validator.update_findings_with_validation(
+                        result.findings,
+                        validation_results
+                    )
+                    
+                    # Update result with validated findings
+                    result.findings = updated_findings
+                    
+                    # Add validation metadata
+                    validated_count = sum(1 for r in validation_results if r.get("validated", False))
+                    verified_count = sum(1 for r in validation_results if r.get("verified", False))
+                    
+                    if result.metadata is None:
+                        result.metadata = {}
+                    result.metadata.update({
+                        "dynamic_verification_mode": "always",
+                        "dynamic_verification_enabled": True,
+                        "validation_count": len(validation_results),
+                        "validated_count": validated_count,
+                        "verified_count": verified_count
+                    })
+                    
+                    logger.info(f"Dynamic verification completed: {validated_count}/{len(validation_results)} validated, {verified_count} verified")
+                else:
+                    logger.warning("Dynamic verification requested but Docker sandbox not available")
+                    if result.metadata is None:
+                        result.metadata = {}
+                    result.metadata.update({
+                        "dynamic_verification_mode": "always",
+                        "dynamic_verification_enabled": False,
+                        "dynamic_verification_error": "Docker sandbox not available"
+                    })
+            else:
+                logger.warning("Dynamic verification requested but validator not available")
+                if result.metadata is None:
+                    result.metadata = {}
+                result.metadata.update({
+                    "dynamic_verification_mode": "always",
+                    "dynamic_verification_enabled": False,
+                    "dynamic_verification_error": "Dynamic validator not available"
+                })
+            
+        except Exception as e:
+            logger.error(f"Error during dynamic verification: {e}")
+            if result.metadata is None:
+                result.metadata = {}
+            result.metadata.update({
+                "dynamic_verification_mode": dynamic_verification,
+                "dynamic_verification_enabled": False,
+                "dynamic_verification_error": str(e)
+            })
+        
+        return result
+    
+    def _run_intelligent_verification(self, result: AuditResult, code_units: list[CodeUnit]) -> AuditResult:
+        """
+        Run intelligent AI-powered dynamic verification.
+        
+        Args:
+            result: Initial audit result
+            code_units: Code units for context
+        
+        Returns:
+            AuditResult with AI-verified findings
+        """
+        logger.info("Running intelligent AI-powered verification...")
+        
+        validated_count = 0
+        verified_count = 0
+        skipped_count = 0
+        
+        # Initialize sandbox
+        from docker.docker_sandbox import get_sandbox
+        sandbox = get_sandbox()
+        container_started = False
+        
+        try:
+            # Start container for batch verification if Docker is available
+            if sandbox.is_available() and code_units:
+                # Use the language of the first code unit
+                language = code_units[0].language if code_units else "python"
+                container_started = sandbox.start_container(language=language)
+                if container_started:
+                    logger.info(f"Container started for batch verification (language: {language})")
+            
+            for finding in result.findings:
+                # Find corresponding code unit
+                code_unit = self._find_code_unit(code_units, finding.file_path)
+                
+                if not code_unit:
+                    logger.debug(f"No code unit found for finding {finding.id}")
+                    continue
+                
+                # AI decides whether to validate
+                decision = self._decider.should_validate(finding, code_unit)
+                
+                if not decision["should_validate"]:
+                    skipped_count += 1
+                    if finding.metadata is None:
+                        finding.metadata = {}
+                    finding.metadata.update({
+                        "dynamic_verification_decision": "skipped",
+                        "decision_reason": decision["reason"],
+                        "decision_confidence": decision["confidence"],
+                        "decision_source": decision["source"]
+                    })
+                    continue
+                
+                # Generate test code
+                test_code = self._generator.generate(finding, code_unit, decision["strategy"])
+                
+                # Execute in sandbox
+                execution_result = None
+                try:
+                    if sandbox.is_available():
+                        # Use container reuse if available
+                        if container_started:
+                            execution_result = sandbox.execute_in_container(
+                                code=test_code,
+                                language=code_unit.language
+                            )
+                        else:
+                            execution_result = sandbox.execute_code(
+                                code=test_code,
+                                language=code_unit.language
+                            )
+                    else:
+                        logger.warning("Docker sandbox not available, skipping execution")
+                        continue
+                except Exception as e:
+                    logger.error(f"Failed to execute test code: {e}")
+                    continue
+                
+                # AI analyzes the result
+                analysis = self._analyzer.analyze(execution_result, finding, test_code)
+                
+                # Update finding with verification results
+                validated_count += 1
+                if analysis["is_vulnerable"]:
+                    verified_count += 1
+                
+                if finding.metadata is None:
+                    finding.metadata = {}
+                finding.metadata.update({
+                    "dynamic_verification_decision": "validated",
+                    "decision_reason": decision["reason"],
+                    "decision_confidence": decision["confidence"],
+                    "decision_source": decision["source"],
+                    "is_vulnerable": analysis["is_vulnerable"],
+                    "verification_confidence": analysis["confidence"],
+                    "verification_evidence": analysis["evidence"],
+                    "verification_source": analysis["source"],
+                    "poc": analysis["poc"]
+                })
+        
+        finally:
+            # Clean up container
+            if container_started:
+                sandbox.stop_container()
+                logger.info("Container stopped after batch verification")
+        
+        # Update result metadata
+        if result.metadata is None:
+            result.metadata = {}
+        result.metadata.update({
+            "dynamic_verification_mode": "intelligent",
+            "dynamic_verification_enabled": True,
+            "total_findings": len(result.findings),
+            "validated_count": validated_count,
+            "verified_count": verified_count,
+            "skipped_count": skipped_count,
+            "container_reused": container_started
+        })
+        
+        logger.info(f"Intelligent verification completed: {validated_count} validated, {verified_count} verified, {skipped_count} skipped")
+        
+        return result
 
     def scan_path(self, repo_path: str) -> AuditResult:
         """
@@ -247,6 +592,195 @@ class AuditOrchestrator:
 
         else:
             raise ValueError(f"Unknown input_type: {input_type}")
+
+    def scan_with_ai_autonomous(
+        self,
+        code: str,
+        language: str = "python",
+        dynamic_verification: str = "never"
+    ) -> AuditResult:
+        """
+        Scan code using AI autonomous scanning with optional dynamic verification.
+        
+        This method uses LLM to directly analyze code and discover vulnerabilities.
+        Optionally validates findings using Docker sandbox.
+        
+        Args:
+            code: Code snippet to scan
+            language: Programming language (default: python)
+            dynamic_verification: Verification mode: "never", "always", or "intelligent"
+        
+        Returns:
+            AuditResult with AI-discovered findings (with optional validation)
+        """
+        if not AI_SCANNER_AVAILABLE:
+            logger.warning("AI Scanner not available, falling back to regular scan")
+            return self.scan_code_with_dynamic_verification(code, language, dynamic_verification)
+        
+        if self._llm_client is None:
+            logger.warning("LLM client not set, falling back to regular scan")
+            return self.scan_code_with_dynamic_verification(code, language, dynamic_verification)
+        
+        # Initialize AI scanner
+        ai_scanner = AIScanner(self._llm_client)
+        
+        # Run comprehensive scan
+        results = ai_scanner.analyze_and_report(code, language)
+        
+        # Build initial AuditResult
+        summary = AuditSummary(
+            total_code_units=1,
+            total_findings=len(results['findings']),
+            total_evidence_bundles=0,
+            risk_score=self._calculate_risk_score(results['findings']),
+            languages=[language],
+            scanned_files=["<ai_scan>"]
+        )
+        
+        result = AuditResult(
+            summary=summary,
+            findings=results['findings'],
+            evidence=[],
+            agent_logs=[],
+            metadata={
+                'analysis_method': 'ai_autonomous',
+                'ai_findings_count': results['summary']['ai_findings_count']
+            }
+        )
+        
+        # Apply dynamic verification if requested
+        if dynamic_verification != "never":
+            code_unit = CodeUnit(
+                path=f"ai_scan_{language}.py",
+                content=code,
+                language=language,
+                start_line=1,
+                end_line=len(code.split('\n'))
+            )
+            result = self._run_audit_with_dynamic_verification([code_unit], dynamic_verification, existing_result=result)
+            # Preserve AI metadata
+            if result.metadata is None:
+                result.metadata = {}
+            result.metadata['analysis_method'] = 'ai_autonomous_with_verification'
+            result.metadata['ai_findings_count'] = results['summary']['ai_findings_count']
+        
+        return result
+    
+    def scan_code_units_with_ai_autonomous(
+        self,
+        code_units: list[CodeUnit],
+        dynamic_verification: str = "never"
+    ) -> AuditResult:
+        """
+        Scan multiple code units using AI autonomous scanning with optional dynamic verification.
+        
+        This method uses LLM to directly analyze code units and discover vulnerabilities.
+        Optionally validates findings using Docker sandbox.
+        
+        Args:
+            code_units: List of code units to scan
+            dynamic_verification: Verification mode: "never", "always", or "intelligent"
+        
+        Returns:
+            AuditResult with AI-discovered findings (with optional validation)
+        """
+        if not AI_SCANNER_AVAILABLE:
+            logger.warning("AI Scanner not available, falling back to regular scan")
+            return self._run_audit_with_dynamic_verification(code_units, dynamic_verification)
+        
+        if self._llm_client is None:
+            logger.warning("LLM client not set, falling back to regular scan")
+            return self._run_audit_with_dynamic_verification(code_units, dynamic_verification)
+        
+        # Initialize AI scanner
+        ai_scanner = AIScanner(self._llm_client)
+        
+        all_findings = []
+        all_agent_logs: list[AgentLog] = []
+        languages_set = set()
+        scanned_files = []
+        
+        # Scan each code unit
+        for code_unit in code_units:
+            if not code_unit.content or not code_unit.content.strip():
+                continue
+            
+            language = code_unit.language or "python"
+            languages_set.add(language)
+            scanned_files.append(code_unit.path)
+            
+            # Run AI scan for this code unit
+            print(f"[AI Autonomous] Scanning {code_unit.path} ({language})...")
+            results = ai_scanner.analyze_and_report(code_unit.content, language)
+            
+            # Update file_path for each finding
+            for finding in results['findings']:
+                finding.file_path = code_unit.path
+                finding.start_line = finding.start_line + code_unit.start_line - 1 if finding.start_line > 0 else code_unit.start_line
+                all_findings.append(finding)
+            
+            all_agent_logs.append(AgentLog(
+                agent_name="ai_autonomous_scanner",
+                stage="scan",
+                message=f"Scanned {code_unit.path}: found {len(results['findings'])} potential vulnerabilities",
+                level="info"
+            ))
+            
+            print(f"[AI Autonomous] {code_unit.path}: found {len(results['findings'])} findings")
+        
+        # Calculate summary
+        summary = AuditSummary(
+            total_code_units=len(code_units),
+            total_findings=len(all_findings),
+            total_evidence_bundles=0,
+            risk_score=self._calculate_risk_score(all_findings),
+            languages=list(languages_set),
+            scanned_files=scanned_files
+        )
+        
+        # Count AI findings
+        ai_count = sum(1 for f in all_findings if f.metadata.get('source') == 'ai_scan')
+        
+        result = AuditResult(
+            summary=summary,
+            findings=all_findings,
+            evidence=[],
+            agent_logs=all_agent_logs,
+            metadata={
+                'analysis_method': 'ai_autonomous',
+                'ai_findings_count': ai_count
+            }
+        )
+        
+        # Apply dynamic verification if requested
+        if dynamic_verification != "never" and result.findings:
+            result = self._run_audit_with_dynamic_verification(code_units, dynamic_verification, existing_result=result)
+            # Preserve AI metadata
+            if result.metadata is None:
+                result.metadata = {}
+            result.metadata['analysis_method'] = 'ai_autonomous_with_verification'
+            result.metadata['ai_findings_count'] = ai_count
+        
+        return result
+    
+    def _calculate_risk_score(self, findings) -> float:
+        """Calculate overall risk score from findings."""
+        if not findings:
+            return 0.0
+        
+        severity_weights = {'ERROR': 1.0, 'WARN': 0.5, 'INFO': 0.2}
+        confidence_weights = {'high': 1.0, 'medium': 0.7, 'low': 0.4}
+        
+        total_score = 0.0
+        max_score = 0.0
+        
+        for finding in findings:
+            severity_weight = severity_weights.get(finding.severity, 0.5)
+            confidence_weight = confidence_weights.get(finding.confidence, 0.7)
+            total_score += severity_weight * confidence_weight * 100
+            max_score += 100
+        
+        return total_score / max_score if max_score > 0 else 0.0
 
     def _group_code_units_by_language(
         self,

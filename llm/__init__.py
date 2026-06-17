@@ -8,6 +8,11 @@ OpenAI / DeepSeek clients are registered only when the ``openai`` SDK is
 installed; otherwise they are silently skipped so that the ``llm`` package
 can still be imported (e.g. in test environments or CI runners without the
 SDK).
+
+Also includes AI-powered validation components:
+- AIValidationDecider: Decides whether to dynamically verify findings
+- AITestGenerator: Generates test code for verification
+- AIResultAnalyzer: Analyzes verification results
 """
 
 from llm.base import LLMClientBase, LLMResponse, LLMClientFactory
@@ -20,6 +25,11 @@ from llm.exceptions import (
     LLMResponseError,
 )
 from llm.mock_client import MockLLMClient
+
+# AI validation components
+from llm.ai_validation_decider import AIValidationDecider, get_decider
+from llm.ai_test_generator import AITestGenerator, get_generator
+from llm.ai_result_analyzer import AIResultAnalyzer, get_analyzer
 
 # Register mock client (always available)
 LLMClientFactory.register("mock", MockLLMClient)
@@ -50,4 +60,11 @@ __all__ = [
     "MockLLMClient",
     "OpenAIClient",
     "DeepSeekClient",
+    # AI validation components
+    "AIValidationDecider",
+    "get_decider",
+    "AITestGenerator",
+    "get_generator",
+    "AIResultAnalyzer",
+    "get_analyzer",
 ]

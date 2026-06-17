@@ -16,6 +16,8 @@ const VulnPatchI18n = (function() {
       "nav.graph": "调用图",
       "nav.knowledge": "知识图谱",
       "nav.raw": "原始 JSON",
+      "nav.directory": "目录模式",
+      "nav.code": "代码模式",
 
       // Input
       "input.code": "代码片段",
@@ -112,6 +114,8 @@ const VulnPatchI18n = (function() {
       "nav.graph": "Call Graph",
       "nav.knowledge": "Knowledge Graph",
       "nav.raw": "Raw JSON",
+      "nav.directory": "Directory Mode",
+      "nav.code": "Code Mode",
 
       // Input
       "input.code": "Code Snippet",

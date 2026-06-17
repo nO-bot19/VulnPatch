@@ -17,6 +17,10 @@ class ScanRequest(BaseModel):
     repo_path: Optional[str] = None
     repo_url: Optional[str] = None
     language: str = "auto"
+    analysis_mode: Optional[str] = Field(default="basic", description="Analysis mode: 'basic', 'ai', or 'ai_autonomous'")
+    api_key: Optional[str] = Field(default=None, description="API key for AI provider")
+    ai_provider: Optional[str] = Field(default="deepseek", description="AI provider: 'deepseek', 'openai', etc.")
+    enable_dynamic_verification: Optional[bool] = Field(default=False, description="Enable dynamic verification using Docker sandbox")
 
 
 class ScanResponse(BaseModel):

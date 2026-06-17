@@ -25,7 +25,7 @@ def build_html_report(result: AuditResult) -> str:
     html_content = _markdown_to_html(markdown_content)
     
     return f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -72,6 +72,19 @@ def build_html_report(result: AuditResult) -> str:
         .severity-error {{ border-left: 4px solid #e74c3c; }}
         .severity-warn {{ border-left: 4px solid #f39c12; }}
         .severity-info {{ border-left: 4px solid #3498db; }}
+        table {{
+            width: 100%;
+            border-collapse: collapse;
+            margin: 10px 0;
+        }}
+        th, td {{
+            border: 1px solid #ddd;
+            padding: 8px;
+            text-align: left;
+        }}
+        th {{
+            background-color: #f2f2f2;
+        }}
     </style>
 </head>
 <body>
@@ -79,6 +92,19 @@ def build_html_report(result: AuditResult) -> str:
 </body>
 </html>
 """
+
+
+def generate(result: AuditResult) -> str:
+    """
+    Generate an HTML report string from an audit result.
+    
+    Args:
+        result: The audit result to convert
+        
+    Returns:
+        HTML-formatted string
+    """
+    return build_html_report(result)
 
 
 def _markdown_to_html(markdown: str) -> str:

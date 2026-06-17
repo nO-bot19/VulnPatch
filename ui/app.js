@@ -14,7 +14,12 @@ class VulnPatchApp {
     this.elements = {
       // 状态与配置
       statusBadge: document.getElementById('statusBadge'),
+      modeDir: document.getElementById('modeDir'),
+      modeCode: document.getElementById('modeCode'),
+      dirSection: document.getElementById('dirSection'),
+      codeSection: document.getElementById('codeSection'),
       dirPath: document.getElementById('dirPath'),
+      codeInput: document.getElementById('codeInput'),
       browseBtn: document.getElementById('browseBtn'),
       languageSelect: document.getElementById('languageSelect'),
       scanBtn: document.getElementById('scanBtn'),
@@ -27,6 +32,9 @@ class VulnPatchApp {
       aiConfig: document.getElementById('aiConfig'),
       apiKey: document.getElementById('apiKey'),
       aiProvider: document.getElementById('aiProvider'),
+      
+      // 动态验证配置
+      enableDynamicVerification: document.getElementById('enableDynamicVerification'),
       
       // 统计数据
       statFiles: document.getElementById('statFiles'),
@@ -68,12 +76,19 @@ class VulnPatchApp {
     
     // 初始化事件监听
     this.initEventListeners();
+    
+    // 初始化时立即检查当前模式，确保正确显示/隐藏 AI 配置
+    this.handleModeChange();
   }
   
   /**
    * 初始化所有事件监听器
    */
   initEventListeners() {
+    // 模式切换按钮
+    this.elements.modeDir.addEventListener('click', () => this.switchMode('dir'));
+    this.elements.modeCode.addEventListener('click', () => this.switchMode('code'));
+    
     // 浏览目录按钮
     this.elements.browseBtn.addEventListener('click', () => this.handleBrowseClick());
     
@@ -106,6 +121,24 @@ class VulnPatchApp {
   }
   
   /**
+   * 切换输入模式
+   * @param {string} mode - 模式类型 (dir/code)
+   */
+  switchMode(mode) {
+    if (mode === 'dir') {
+      this.elements.modeDir.classList.add('active');
+      this.elements.modeCode.classList.remove('active');
+      this.elements.dirSection.classList.remove('hidden');
+      this.elements.codeSection.classList.add('hidden');
+    } else {
+      this.elements.modeCode.classList.add('active');
+      this.elements.modeDir.classList.remove('active');
+      this.elements.codeSection.classList.remove('hidden');
+      this.elements.dirSection.classList.add('hidden');
+    }
+  }
+  
+  /**
    * 处理浏览目录按钮点击
    */
   handleBrowseClick() {
@@ -119,9 +152,18 @@ class VulnPatchApp {
    */
   handleModeChange() {
     const mode = this.elements.analysisMode.value;
-    if (mode === 'ai') {
+    
+    // 确保 AI 配置区域在 AI 模式下显示
+    const needsAI = mode === 'ai' || mode === 'ai_autonomous';
+    
+    if (needsAI) {
       this.elements.aiConfig.classList.remove('hidden');
-      this.showToast('已切换到AI增强模式，可配置API密钥', 'success');
+      
+      if (mode === 'ai') {
+        this.showToast('已切换到AI增强模式，可配置API密钥', 'success');
+      } else {
+        this.showToast('已切换到AI自主扫描模式，无需预定义规则', 'success');
+      }
     } else {
       this.elements.aiConfig.classList.add('hidden');
       this.showToast('已切换到本地模式', 'success');
@@ -132,13 +174,24 @@ class VulnPatchApp {
    * 处理扫描按钮点击
    */
   async handleScanClick() {
-    const path = this.elements.dirPath.value.trim();
-    if (!path) {
-      this.showToast('请先选择代码目录', 'error');
-      return;
-    }
+    // 判断当前模式
+    const isCodeMode = this.elements.modeCode.classList.contains('active');
     
-    await this.performScan(path);
+    if (isCodeMode) {
+      const code = this.elements.codeInput.value.trim();
+      if (!code) {
+        this.showToast('请先输入代码片段', 'error');
+        return;
+      }
+      await this.performScan(code, 'code');
+    } else {
+      const path = this.elements.dirPath.value.trim();
+      if (!path) {
+        this.showToast('请先选择代码目录', 'error');
+        return;
+      }
+      await this.performScan(path, 'path');
+    }
   }
   
   /**
@@ -167,9 +220,10 @@ class VulnPatchApp {
   
   /**
    * 执行扫描操作
-   * @param {string} path - 代码目录路径
+   * @param {string} input - 代码目录路径或代码片段
+   * @param {string} inputType - 输入类型 (path/code)
    */
-  async performScan(path) {
+  async performScan(input, inputType = 'path') {
     // 更新UI状态
     this.updateStatus('scanning', '扫描中');
     this.elements.scanBtn.disabled = true;
@@ -184,7 +238,7 @@ class VulnPatchApp {
     
     try {
       // 调用后端扫描接口
-      const result = await this.callScanAPI(path);
+      const result = await this.callScanAPI(input, inputType);
       
       // 处理扫描结果
       await this.processScanResult(result);
@@ -213,23 +267,39 @@ class VulnPatchApp {
   
   /**
    * 调用后端扫描API
-   * @param {string} path - 代码目录路径
+   * @param {string} input - 代码目录路径或代码片段
+   * @param {string} inputType - 输入类型 (path/code)
    * @returns {Object} - 扫描结果
    */
-  async callScanAPI(path) {
+  async callScanAPI(input, inputType = 'path') {
     const language = this.elements.languageSelect.value === 'auto' ? null : this.elements.languageSelect.value;
     const mode = this.elements.analysisMode.value;
     
+    // AI模式必须填写API Key
+    if (mode === 'ai' || mode === 'ai_autonomous') {
+      const apiKey = this.elements.apiKey.value.trim();
+      if (!apiKey) {
+        this.showToast('AI模式请先填写API密钥', 'error');
+        throw new Error('API key is required for AI mode');
+      }
+    }
+    
     // 构建请求数据
     const requestData = {
-      input_type: 'path',
-      repo_path: path,
+      input_type: inputType,
       language: language,
       analysis_mode: mode
     };
     
+    // 根据输入类型设置对应字段
+    if (inputType === 'path') {
+      requestData.repo_path = input;
+    } else {
+      requestData.code = input;
+    }
+    
     // 如果是AI模式，添加AI配置
-    if (mode === 'ai') {
+    if (mode === 'ai' || mode === 'ai_autonomous') {
       const apiKey = this.elements.apiKey.value.trim();
       const provider = this.elements.aiProvider.value;
       
@@ -238,6 +308,10 @@ class VulnPatchApp {
       }
       requestData.ai_provider = provider;
     }
+    
+    // 添加动态验证配置
+    const enableDynamicVerification = this.elements.enableDynamicVerification ? this.elements.enableDynamicVerification.checked : false;
+    requestData.enable_dynamic_verification = enableDynamicVerification;
     
     const response = await fetch('/scan', {
       method: 'POST',
@@ -259,6 +333,9 @@ class VulnPatchApp {
    * @param {Object} result - 扫描结果对象
    */
   async processScanResult(result) {
+    // 保存 scan_id（用于后续报告请求）
+    this.currentScanId = result.data.scan_id;
+    
     // 存储漏洞数据
     this.currentFindings = result.data.findings || [];
     
@@ -289,9 +366,16 @@ class VulnPatchApp {
    */
   async fetchReports() {
     try {
+      // 使用 scan_id 请求对应的报告
+      const scanId = this.currentScanId;
+      if (!scanId) {
+        console.warn('未找到 scan_id，无法获取报告');
+        return;
+      }
+      
       const [mdRes, htmlRes] = await Promise.all([
-        fetch('/report/markdown'),
-        fetch('/report/html')
+        fetch(`/scans/${scanId}/report/markdown`),
+        fetch(`/scans/${scanId}/report/html`)
       ]);
       
       this.currentReport.markdown = await mdRes.text();
@@ -513,8 +597,101 @@ class VulnPatchApp {
     // 获取代码片段
     this.elements.detailCode.textContent = this.getCodeSnippet(finding);
     
-    // 获取修复建议
-    this.elements.detailSuggestion.textContent = this.getSuggestion(finding);
+    // 获取补丁信息（优先从顶层获取，然后从metadata获取）
+    const patch = finding.patch || (finding.metadata && finding.metadata.patch);
+    
+    // 控制修复建议和补丁区域的显示
+    const suggestionSection = document.getElementById('suggestionSection');
+    const patchSection = document.getElementById('patchSection');
+    
+    if (patch) {
+      // 有补丁信息时，显示补丁区域，隐藏修复建议
+      suggestionSection.style.display = 'none';
+      this.renderPatchInfo(finding);
+    } else {
+      // 没有补丁信息时，显示修复建议，隐藏补丁区域
+      patchSection.style.display = 'none';
+      suggestionSection.style.display = 'block';
+      this.elements.detailSuggestion.textContent = this.getSuggestion(finding);
+    }
+  }
+  
+  /**
+   * 渲染补丁信息
+   * @param {Object} finding - 漏洞对象
+   */
+  renderPatchInfo(finding) {
+    const patchSection = document.getElementById('patchSection');
+    const patchContent = document.getElementById('patchContent');
+    
+    // 检查是否有补丁信息
+    const patch = finding.patch || (finding.metadata && finding.metadata.patch);
+    
+    if (!patch) {
+      patchSection.style.display = 'none';
+      return;
+    }
+    
+    patchSection.style.display = 'block';
+    
+    // 构建补丁显示内容
+    let html = `
+      <div class="patch-header">
+        <h4>🔧 补丁生成</h4>
+        ${patch.confidence ? `<span class="confidence">置信度: ${(patch.confidence * 100).toFixed(0)}%</span>` : ''}
+      </div>
+    `;
+    
+    // 添加漏洞解释
+    if (patch.explanation) {
+      html += `
+        <div class="patch-section">
+          <h5>漏洞解释</h5>
+          <p>${patch.explanation}</p>
+        </div>
+      `;
+    }
+    
+    // 添加修复策略
+    if (patch.fix_strategy) {
+      html += `
+        <div class="patch-section">
+          <h5>修复策略</h5>
+          <p>${patch.fix_strategy}</p>
+        </div>
+      `;
+    }
+    
+    // 添加代码对比
+    if (patch.before_code || patch.after_code) {
+      html += `
+        <div class="patch-code-comparison">
+          <h5>代码对比</h5>
+          <div class="code-grid">
+            <div class="code-panel">
+              <span class="panel-label">修复前 ⚠️</span>
+              <pre class="code-block">${this.escapeHtml(patch.before_code || '无')}</pre>
+            </div>
+            <div class="code-panel">
+              <span class="panel-label">修复后 ✅</span>
+              <pre class="code-block">${this.escapeHtml(patch.after_code || '无')}</pre>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+    
+    // 添加diff
+    if (patch.diff) {
+      html += `
+        <div class="patch-section">
+          <h5>变更差异</h5>
+          <pre class="diff-block">${this.escapeHtml(patch.diff)}</pre>
+        </div>
+      `;
+    }
+    
+    patchContent.innerHTML = html;
   }
   
   /**
@@ -669,6 +846,21 @@ class VulnPatchApp {
   }
   
   /**
+   * 更新动态翻译内容
+   */
+  updateTranslations() {
+    // 更新状态徽章
+    const currentStatus = this.elements.statusBadge.textContent;
+    if (currentStatus === '准备就绪') {
+      this.elements.statusBadge.textContent = VulnPatchI18n.t('status.idle');
+    } else if (currentStatus === '正在扫描') {
+      this.elements.statusBadge.textContent = VulnPatchI18n.t('status.scanning');
+    } else if (currentStatus === '扫描完成') {
+      this.elements.statusBadge.textContent = VulnPatchI18n.t('status.completed');
+    }
+  }
+
+  /**
    * 辅助函数：Markdown转HTML
    * @param {string} markdown - Markdown文本
    * @returns {string} - HTML文本
@@ -703,5 +895,5 @@ class VulnPatchApp {
 
 // 页面加载完成后初始化应用
 document.addEventListener('DOMContentLoaded', () => {
-  new VulnPatchApp();
+  window.vulnpatchApp = new VulnPatchApp();
 });

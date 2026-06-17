@@ -123,19 +123,19 @@ def generate_markdown_report_from_dict(audit_result: Dict[str, Any]) -> str:
         lines.append("### 按严重程度分布")
         lines.append("")
         
-        # 定义严重程度优先级和颜色
+        # 定义严重程度优先级和标记
         severity_order = ["ERROR", "WARN", "INFO", "UNKNOWN"]
-        severity_colors = {
-            "ERROR": "🔴",
-            "WARN": "🟡",
-            "INFO": "🟢",
-            "UNKNOWN": "⚪"
+        severity_markers = {
+            "ERROR": "[ERROR]",
+            "WARN": "[WARN]",
+            "INFO": "[INFO]",
+            "UNKNOWN": "[UNKNOWN]"
         }
         
         for severity in severity_order:
             if severity in severity_counts:
                 count = severity_counts[severity]
-                lines.append(f"- {severity_colors.get(severity, '')} **{severity}**: {count} 个")
+                lines.append(f"- {severity_markers.get(severity, '')} **{severity}**: {count} 个")
         
         lines.append("")
 
@@ -161,16 +161,16 @@ def generate_markdown_report_from_dict(audit_result: Dict[str, Any]) -> str:
     
     # 根据风险评分确定等级
     if risk_score >= 80:
-        risk_level = "🔴 高危"
+        risk_level = "[HIGH] 高危"
         risk_desc = "系统存在严重安全漏洞，建议立即修复"
     elif risk_score >= 50:
-        risk_level = "🟡 中危"
+        risk_level = "[MEDIUM] 中危"
         risk_desc = "系统存在中等风险漏洞，建议尽快修复"
     elif risk_score >= 20:
-        risk_level = "🟢 低危"
+        risk_level = "[LOW] 低危"
         risk_desc = "系统存在低风险漏洞，建议定期修复"
     else:
-        risk_level = "✅ 安全"
+        risk_level = "[SAFE] 安全"
         risk_desc = "系统安全状况良好"
     
     lines.append(f"- **综合风险等级**: {risk_level}")
@@ -185,7 +185,7 @@ def generate_markdown_report_from_dict(audit_result: Dict[str, Any]) -> str:
     if not findings:
         lines.append("### 未检测到漏洞")
         lines.append("")
-        lines.append("✅ 代码安全审计通过，未发现安全漏洞。")
+        lines.append("[PASS] 代码安全审计通过，未发现安全漏洞。")
         lines.append("")
     else:
         # 获取证据包映射（用于匹配代码片段）
@@ -243,19 +243,65 @@ def generate_markdown_report_from_dict(audit_result: Dict[str, Any]) -> str:
                     lines.append(f"*文件: {code_file}，行号: {code_line}*")
                     lines.append("")
 
-            # 修复建议
-            suggestion = finding.get("suggestion")
-            if not suggestion and evidence:
-                suggestion = evidence.get("judge_decision", {}).get("reason")
+            # 获取补丁信息（优先从顶层获取，然后从metadata获取）
+            patch = finding.get("patch") or finding.get("metadata", {}).get("patch")
             
-            if suggestion:
-                lines.append("**修复建议:**")
+            if patch:
+                # 显示补丁生成信息
+                lines.append("**🔧 补丁生成:**")
                 lines.append("")
-                lines.append(f"> {suggestion}")
+                
+                # 置信度
+                if patch.get("confidence"):
+                    lines.append(f"- **置信度**: {(patch['confidence'] * 100):.0f}%")
+                
+                # 漏洞解释
+                if patch.get("explanation"):
+                    lines.append("")
+                    lines.append("**漏洞解释:**")
+                    lines.append("")
+                    lines.append(f"> {patch['explanation']}")
+                
+                # 修复策略
+                if patch.get("fix_strategy"):
+                    lines.append("")
+                    lines.append("**修复策略:**")
+                    lines.append("")
+                    lines.append(f"> {patch['fix_strategy']}")
+                
+                # 代码对比
+                if patch.get("before_code") or patch.get("after_code"):
+                    lines.append("")
+                    lines.append("**代码对比:**")
+                    lines.append("")
+                    lines.append("| 修复前 ⚠️ | 修复后 ✅ |")
+                    lines.append("|-----------|-----------|")
+                    lines.append(f"| ```python\n{patch.get('before_code', '无')}\n``` | ```python\n{patch.get('after_code', '无')}\n``` |")
+                
+                # diff
+                if patch.get("diff"):
+                    lines.append("")
+                    lines.append("**变更差异:**")
+                    lines.append("")
+                    lines.append("```diff")
+                    lines.append(patch["diff"])
+                    lines.append("```")
             else:
-                lines.append("**修复建议:**")
-                lines.append("")
-                lines.append("> 建议根据漏洞类型进行相应修复。")
+                # 显示修复建议（兼容旧数据）
+                suggestion = finding.get("suggestion")
+                if not suggestion:
+                    suggestion = finding.get("metadata", {}).get("suggestion")
+                if not suggestion and evidence:
+                    suggestion = evidence.get("judge_decision", {}).get("reason")
+                
+                if suggestion:
+                    lines.append("**修复建议:**")
+                    lines.append("")
+                    lines.append(f"> {suggestion}")
+                else:
+                    lines.append("**修复建议:**")
+                    lines.append("")
+                    lines.append("> 建议根据漏洞类型进行相应修复。")
             
             lines.append("")
             
@@ -315,6 +361,19 @@ def build_markdown_report(result: AuditResult) -> str:
             evidence["finding_id"] = evidence["finding"].get("id")
     
     return generate_markdown_report_from_dict(audit_dict)
+
+
+def generate(result: AuditResult) -> str:
+    """
+    Generate a Markdown report string from an audit result.
+    
+    Args:
+        result: The audit result to convert
+        
+    Returns:
+        Markdown-formatted string
+    """
+    return build_markdown_report(result)
 
 
 # ==================== 测试示例 ====================

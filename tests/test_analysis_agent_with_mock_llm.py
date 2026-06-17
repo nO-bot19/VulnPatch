@@ -19,7 +19,7 @@ from llm.mock_client import MockLLMClient
 
 SQL_FINDING = RawFinding(
     rule_id="TEST_SQL_001",
-    type="SQL Injection",
+    type="sql_injection",
     cwe="CWE-89",
     severity="ERROR",
     confidence="high",
@@ -32,7 +32,7 @@ SQL_FINDING = RawFinding(
 
 CMD_FINDING = RawFinding(
     rule_id="TEST_CMD_001",
-    type="Command Injection",
+    type="command_injection",
     cwe="CWE-78",
     severity="ERROR",
     confidence="high",
@@ -83,8 +83,8 @@ class TestAnalysisAgentFallback:
         agent = AnalysisAgent()
         hypothesis, log = agent.run(SQL_FINDING, CODE_UNIT)
         
-        # Should contain SQL Injection explanation
-        assert "SQL Injection" in hypothesis.reasoning_summary
+        # Should contain SQL injection explanation
+        assert "SQL injection" in hypothesis.reasoning_summary
         assert "test.py" in hypothesis.reasoning_summary
 
     def test_fallback_for_unknown_cwe(self):
@@ -104,7 +104,8 @@ class TestAnalysisAgentFallback:
         agent = AnalysisAgent()
         hypothesis, log = agent.run(finding, CODE_UNIT)
         
-        assert "Unknown Vulnerability" in hypothesis.reasoning_summary
+        # Should contain the finding message
+        assert "Unknown issue" in hypothesis.reasoning_summary
 
     def test_fallback_log_method(self):
         """Log should indicate fallback method."""
@@ -196,7 +197,8 @@ class TestAnalysisAgentOutputStructure:
         
         assert hypothesis.agent_name == "analysis"
         assert hypothesis.finding_id == SQL_FINDING.id
-        assert hypothesis.vulnerability_type == SQL_FINDING.type
+        # vulnerability_type is mapped from finding.type (sql_injection -> SQL Injection)
+        assert hypothesis.vulnerability_type == "SQL Injection"
         assert hypothesis.confidence == SQL_FINDING.confidence
         assert hypothesis.reasoning_summary
 
